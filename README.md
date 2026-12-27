@@ -11,8 +11,8 @@ A Blender 5.3 add-on extending the native 3D View navigation and shading pies (`
 
 ## Install
 
-Download `ViewPiePlus_2_5_2.zip` from the release page. In Blender Preferences > Add-ons, choose Install from Disk, select the archive, and enable View Pie Plus.
+Download `ViewPiePlus_2_5_3.zip` from the release page. In Blender Preferences > Add-ons, choose Install from Disk, select the archive, and enable View Pie Plus.
 
 ## Version
 
-2.5.2 places the solid wireframe overlay toggle diagonally between wireframe and solid, enabling directional flick activation for that button. Targeted Blender version: 5.3.
+2.5.3 fixes extended navigation-pie buttons being obscured by overlapping 3D View panels, including adjacent 3D views. Button state is read from the originating viewport, and panel draw handlers are removed when the pie closes. The existing shading-pie behavior is retained. Targeted Blender version: 5.3.

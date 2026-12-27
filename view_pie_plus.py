@@ -1,4 +1,4 @@
-bl_info = {"name":"View Pie Plus","author":"Liya / Codex","version":(2,5,2),
+bl_info = {"name":"View Pie Plus","author":"Liya / Codex","version":(2,5,3),
            "blender":(5,3,0),"location":"3D View > ~ / Z","category":"3D View",
            "description":"视图与着色饼菜单扩展，按住移动，松开执行"}
 
@@ -58,7 +58,7 @@ def rounded(shader,x,y,w,h,r,color):
             pts.append((cx+r*cos(t),cy+r*sin(t)))
     paint(shader,pts,color)
 
-def icon(shader,i,x,y,s,col):
+def icon(shader,i,x,y,s,col,view):
     def line(*pts):
         paint(shader,[(x+a*s,y+b*s) for a,b in pts],col,"LINE_STRIP")
     if i==0:
@@ -67,7 +67,7 @@ def icon(shader,i,x,y,s,col):
     elif i==1:
         line((-5,-6),(5,-6),(5,1),(-5,1),(-5,-6))
         line((0,-2),(0,-4))
-        if bpy.context.space_data.lock_camera:
+        if view.lock_camera:
             line((-3,1),(-3,5),(-2,6),(2,6),(3,5),(3,1))
         else:
             line((-3,1),(-3,5),(-2,6),(2,6),(3,5),(3,4))
@@ -101,8 +101,27 @@ def anchored_rects(q,progress):
 def faded(color,alpha):
     return (*color[:3],color[3]*alpha)
 
+def overlapping_panels(q,screen):
+    # Only watch panels crossed by the pie, including in adjacent 3D views.
+    rects=(*q.rects.values(),*anchored_rects(q,1.).values())
+    left=q.ox+min(x for x,y,w,h in rects)
+    right=q.ox+max(x+w for x,y,w,h in rects)
+    bottom=q.oy+min(y for x,y,w,h in rects)
+    top=q.oy+max(y+h for x,y,w,h in rects)
+    return [r for a in screen.areas if a.type=='VIEW_3D' for r in a.regions
+            if r.type!='WINDOW' and r.width>1 and r.height>1
+            and r.x<right and r.x+r.width>left and r.y<top and r.y+r.height>bottom]
+
 def draw(q,*args):
-    if live is not q or bpy.context.region.as_pointer()!=q.region_id: return
+    if live is not q: return
+    region=bpy.context.region
+    if region==q.region:
+        ox,oy=q.ox,q.oy
+    elif region in q.panels:
+        # Blender composites panels after the cursor layer. Use panel-local
+        # pixels for the overlap, keeping hit tests in the original viewport.
+        ox,oy=q.ox-region.x,q.oy-region.y
+    else: return
 
     rects=q.rects
     t=max(0.,min(1.,(q.elapsed-q.delay)/q.fade))
@@ -110,6 +129,7 @@ def draw(q,*args):
     q.visible=rects if alpha>=0.32 else {}
     if alpha<=0.001: return
     hot_index=hit(q.visible,*q.pointer)
+    view=q.area.spaces.active
     theme=bpy.context.preferences.themes[0].user_interface.wcol_pie_menu
     shader=gpu.shader.from_builtin("UNIFORM_COLOR")
     blf.size(0,round(12*q.scale))
@@ -119,21 +139,22 @@ def draw(q,*args):
     gpu.state.blend_set('ALPHA')
     try:
         for i,(x,y,w,h) in rects.items():
+            x+=ox
+            y+=oy
+            if region.type!='WINDOW' and (x+w<=0 or y+h<=0 or x>=region.width or y>=region.height):
+                continue
             gpu.state.blend_set("ALPHA")
-            x+=q.ox
-            y+=q.oy
             disabled=i==3 and not q.in_camera
             # Local View belongs to this SpaceView3D, including changes via /.
-            view=bpy.context.space_data
             active=((i==2 and view.local_view is not None) or
-                    (i==5 and bpy.context.region_data.view_perspective=='ORTHO'))
+                    (i==5 and q.region.data.view_perspective=='ORTHO'))
             highlighted=(i==hot_index or active) and not disabled
             col=(*(theme.text_sel if highlighted else theme.text),alpha*(0.42 if disabled else 1))
             r=round(theme.roundness*h*.35)
             rounded(shader,x,y,w,h,r,faded(theme.outline,alpha**4))
             rounded(shader,x+1,y+1,w-2,h-2,max(0,r-1),faded(theme.inner_sel if highlighted else theme.inner,alpha))
             mid=y+h/2
-            icon(shader,i,x+16*q.scale,mid,q.scale,col)
+            icon(shader,i,x+16*q.scale,mid,q.scale,col,view)
             size=round(12*q.scale)
             inset=round((26 if i==1 else 31)*q.scale)
             blf.size(0,size)
@@ -298,6 +319,11 @@ class VIEW3D_OT_plus_hold(bpy.types.Operator):
     bl_idname="view3d.plus_hold"
     bl_label="View Pie Plus"
     bl_options={'INTERNAL','MODAL_PRIORITY'}
+    def redraw(self):
+        self.area.tag_redraw()
+        for region in self.panels:
+            region.tag_redraw()
+
     def close(self):
         global live
         if live is not self: return
@@ -308,7 +334,11 @@ class VIEW3D_OT_plus_hold(bpy.types.Operator):
         if self.handler is not None:
             bpy.types.WindowManager.draw_cursor_remove(self.handler)
             self.handler=None
-        self.area.tag_redraw()
+        for kind,handle in self.panel_handlers.items():
+            bpy.types.SpaceView3D.draw_handler_remove(handle,kind)
+        self.panel_handlers.clear()
+        self.redraw()
+        self.panels.clear()
 
     def place(self,c,wx,wy):
         self.origin=(wx-self.ox,wy-self.oy)
@@ -338,10 +368,12 @@ class VIEW3D_OT_plus_hold(bpy.types.Operator):
         # Only the popup observer or a confirmed selection ends this session.
         if live is not None: return {'CANCELLED'}
         self.handler=None
+        self.panel_handlers={}
+        self.panels=[]
         self.trigger=e.type
         self.released=False
         self.area=c.area
-        self.region_id=c.region.as_pointer()
+        self.region=c.region
         self.ox,self.oy=c.region.x,c.region.y
         self.scale=c.preferences.system.ui_scale
         self.duration=c.preferences.view.pie_animation_timeout/100.0
@@ -357,8 +389,13 @@ class VIEW3D_OT_plus_hold(bpy.types.Operator):
             self.started=perf_counter()
             if self.trigger!='Z':
                 self.handler=bpy.types.WindowManager.draw_cursor_add(draw,(self,),'VIEW_3D','WINDOW')
+                if c.preferences.system.use_region_overlap:
+                    self.panels=overlapping_panels(self,c.screen)
+                for kind in {r.type for r in self.panels}:
+                    self.panel_handlers[kind]=bpy.types.SpaceView3D.draw_handler_add(
+                        draw,(self,),kind,'POST_PIXEL')
             c.window_manager.modal_handler_add(self)
-            self.area.tag_redraw()
+            self.redraw()
         except Exception:
             self.close()
             raise
@@ -380,14 +417,14 @@ class VIEW3D_OT_plus_hold(bpy.types.Operator):
                 return {'CANCELLED','PASS_THROUGH'}
         if e.type=='MOUSEMOVE':
             self.pointer=(e.mouse_x-self.ox,e.mouse_y-self.oy)
-            self.area.tag_redraw()
+            self.redraw()
         # The native popup supplies TIMER events throughout its lifetime.
         # Mouse motion and viewport redraws never advance the animation.
         if e.type=='TIMER' and self.elapsed<max(self.duration,self.delay+self.fade):
             self.elapsed=perf_counter()-self.started
             phase=min(1.,self.elapsed/self.duration) if self.duration else 1.
             self.rects=anchored_rects(self,phase)
-            self.area.tag_redraw()
+            self.redraw()
         if e.type in {'ESC','RIGHTMOUSE','WINDOW_DEACTIVATE'}:
             self.close()
             return {'CANCELLED','PASS_THROUGH'}
