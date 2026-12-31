@@ -1,4 +1,4 @@
-bl_info = {"name":"View Pie Plus","author":"Liya / Codex","version":(2,5,3),
+bl_info = {"name":"View Pie Plus","author":"Liya / Codex","version":(2,5,6),
            "blender":(5,3,0),"location":"3D View > ~ / Z","category":"3D View",
            "description":"视图与着色饼菜单扩展，按住移动，松开执行"}
 
@@ -8,7 +8,7 @@ from gpu_extras.batch import batch_for_shader
 
 live = None
 keys = []
-labels = ("查看全部", "锁定视图到摄像机", "局部视图", "摄像机边界框", "选择摄像机", "正交")
+labels = ("查看全部", "锁定视图到摄像机", "局部视图", "摄像机边界框", "切换摄像机", "正交", "实体线框", "独显", "选择到摄像机")
 axes = [(e.identifier,e.name,e.description,e.icon,i) for i,e in
         enumerate(bpy.ops.view3d.view_axis.get_rna_type().properties["type"].enum_items)]
 
@@ -24,7 +24,7 @@ def groups(x,y,s,radius,shade=False):
     step=bh+gap
     if shade:
         return result
-    for side,key,order in ((1,"View Selected",(0,2)),(-1,"View Camera",(4,1,3))):
+    for side,key,order in ((1,"View Selected",(0,2,7)),(-1,"View Camera",(4,8,1,3))):
         name=bpy.app.translations.pgettext_iface(key,"Operator")
         if name=="查看所选": bw=round(109*s)
         elif name=="摄像机视图": bw=round(120*s)
@@ -75,10 +75,13 @@ def icon(shader,i,x,y,s,col,view):
         line((-6,-6),(3,-6),(3,3),(-6,3),(-6,-6))
         line((-6,3),(-3,6),(6,6),(6,-3),(3,-6))
         line((3,3),(6,6))
-    elif i==4:
+    elif i in (4,8):
         line((-6,-4),(2,-4),(2,4),(-6,4),(-6,-4))
         line((2,1),(6,4),(6,-4),(2,-1))
-    elif i==2:
+        if i==8:
+            line((-5,0),(-1,0))
+            line((-3,-2),(-3,2))
+    elif i in (2,7):
         line((0,6),(-6,3),(-6,-3),(0,-6),(6,-3),(6,3),(0,6))
         line((-6,3),(0,0),(6,3))
         line((0,0),(0,-6))
@@ -146,7 +149,8 @@ def draw(q,*args):
             gpu.state.blend_set("ALPHA")
             disabled=i==3 and not q.in_camera
             # Local View belongs to this SpaceView3D, including changes via /.
-            active=((i==2 and view.local_view is not None) or
+            active=((i in (2,7) and view.local_view is not None) or
+                    (i==1 and view.lock_camera) or
                     (i==5 and q.region.data.view_perspective=='ORTHO'))
             highlighted=(i==hot_index or active) and not disabled
             col=(*(theme.text_sel if highlighted else theme.text),alpha*(0.42 if disabled else 1))
@@ -176,7 +180,7 @@ def camera_items(self,context):
 
 class VIEW3D_OT_plus_camera_search(bpy.types.Operator):
     bl_idname="view3d.plus_camera_search"
-    bl_label="选择摄像机"
+    bl_label="切换摄像机"
     bl_description="仅切换当前视口的摄像机，保持场景渲染相机不变"
     bl_property="camera_id"
     bl_options={'INTERNAL'}
@@ -209,6 +213,21 @@ class VIEW3D_OT_plus_camera_search(bpy.types.Operator):
             return {'CANCELLED'}
         return {'FINISHED'}
 
+def select_view_camera(c,report):
+    if c.mode!='OBJECT':
+        report({'INFO'},"请在物体模式下选择摄像机")
+        return
+    view=c.space_data
+    camera=view.camera if view.use_local_camera else c.scene.camera
+    if not camera or camera.type!='CAMERA' or camera not in c.selectable_objects:
+        report({'INFO'},"当前视口没有可选的摄像机")
+        return
+    camera.select_set(True,view_layer=c.view_layer)
+    for obj in c.selected_objects:
+        if obj!=camera:
+            obj.select_set(False,view_layer=c.view_layer)
+    c.view_layer.objects.active=camera
+
 def extra(c,i):
     if i==5:
         bpy.ops.view3d.view_persportho("INVOKE_REGION_WIN")
@@ -222,7 +241,7 @@ def extra(c,i):
         return
     if i==0: bpy.ops.view3d.view_all("INVOKE_REGION_WIN",center=False)
     elif i==1: c.space_data.lock_camera=not c.space_data.lock_camera
-    elif i==2: bpy.ops.view3d.localview("INVOKE_REGION_WIN")
+    elif i in (2,7): bpy.ops.view3d.localview("INVOKE_REGION_WIN",frame_selected=i==2)
     elif i==3:
         if bpy.ops.view3d.view_center_camera.poll():
             bpy.ops.view3d.view_center_camera("INVOKE_REGION_WIN")
@@ -241,7 +260,9 @@ class VIEW3D_OT_plus_dispatch(bpy.types.Operator):
                 idx=hit(live.visible,e.mouse_x-live.ox,e.mouse_y-live.oy)
             live.close()
         if idx>=0:
-            try: extra(c,idx)
+            try:
+                if idx==8: select_view_camera(c,self.report)
+                else: extra(c,idx)
             except RuntimeError as err: self.report({'WARNING'},str(err))
             return {'FINISHED'}
         if self.action in {'WIREFRAME','SOLID','MATERIAL','RENDERED'}:
@@ -354,8 +375,10 @@ class VIEW3D_OT_plus_hold(bpy.types.Operator):
             right=margin+round(radius*self.scale/sqrt(2))+layout[0][2]
         height=round((radius+41)*self.scale)
         if self.trigger!="Z":
+            _,py,_,_,children=layout[1]
+            bottom=max(height,self.origin[1]-py-min(dy for _,_,dy in children)+margin)
             self.origin=(max(left,min(c.window.width-right,wx))-self.ox,
-                         max(height,min(c.window.height-height,wy))-self.oy)
+                         max(bottom,min(c.window.height-height,wy))-self.oy)
         self.groups=groups(*self.origin,self.scale,radius,self.trigger=="Z")
         self.in_camera=c.region_data.view_perspective=="CAMERA"
         self.elapsed=0.0

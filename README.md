@@ -5,14 +5,16 @@ A Blender 5.3 add-on extending the native 3D View navigation and shading pies (`
 ## Features
 
 - Frame all and toggle Local View, with active-state feedback.
-- Align camera to view, frame camera bounds, and select a camera.
+- Align camera to view, frame camera bounds, lock the view to the camera, switch cameras, and select the camera used by the current viewport.
 - Additional navigation buttons follow the native pie and appear with a brief fade.
 - A solid wireframe overlay toggle in the shading pie, with directional flick activation.
 
 ## Install
 
-Download `ViewPiePlus_2_5_3.zip` from the release page. In Blender Preferences > Add-ons, choose Install from Disk, select the archive, and enable View Pie Plus.
+Download `ViewPiePlus_2_5_6.zip` from the release page. In Blender Preferences > Add-ons, choose Install from Disk, select the archive, and enable View Pie Plus.
 
-## Version
+## Version 2.5.6
 
-2.5.3 fixes extended navigation-pie buttons being obscured by overlapping 3D View panels, including adjacent 3D views. Button state is read from the originating viewport, and panel draw handlers are removed when the pie closes. The existing shading-pie behavior is retained. Targeted Blender version: 5.3.
+- The camera-view lock button shows the actual viewport lock state: highlighted when locked, gray when unlocked.
+- Renamed the camera chooser to Switch Camera and added Select Current Camera below it. Selection uses the active viewport's scene or local camera without changing the view.
+- Retains the previous navigation and shading pie behavior. Targeted Blender version: 5.3.
